@@ -63,7 +63,14 @@ struct PrefixEntry {
 #define PE(s) { s, sizeof(s) - 1 }
 
 static const char* const kBlockedDirnames[] = {
-    "addon.d", "init.d", "TWRP", nullptr
+    "addon.d", "init.d", "TWRP", "Fox", nullptr
+};
+
+static const char* const kBlockedExactPaths[] = {
+    "/data/recovery",
+    "/system/bin/install-recovery.sh",
+    "/vendor/bin/install-recovery.sh",
+    nullptr
 };
 
 static const PrefixEntry kDirParents[] = {
@@ -73,7 +80,7 @@ static const PrefixEntry kDirParents[] = {
     PE("/vendor"), PE("/vendor/etc"),
     PE("/odm"), PE("/odm/etc"),
     PE("/etc"),
-    PE("/sdcard"), PE("/data/media/0"),
+    PE("/sdcard"), PE("/data/media/0"), PE("/storage/emulated/0"),
     { nullptr, 0 }
 };
 
@@ -515,6 +522,9 @@ static bool is_rom_path(const char* path) {
     }
 
     if (is_blocked_dir(clean)) return true;
+    for (const char* const* ep = kBlockedExactPaths; *ep; ++ep) {
+        if (strcmp(clean, *ep) == 0) return true;
+    }
     if (is_rom_framework_artifact(clean)) return true;
     return false;
 }
@@ -647,6 +657,10 @@ bool custom_rom_hide_should_filter_dirent(int dirfd, const char* name) {
     bool maybe = false;
     for (const char* const* dn = kBlockedDirnames; *dn; ++dn) {
         if (strcmp(name, *dn) == 0) { maybe = true; break; }
+    }
+    if (!maybe && (strcmp(name, "recovery") == 0 ||
+                   strcmp(name, "install-recovery.sh") == 0)) {
+        maybe = true;
     }
     if (!maybe && basename_is_rom_artifact(name)) maybe = true;
     if (!maybe && name_has_rom_keyword(name)) maybe = true;
@@ -789,11 +803,13 @@ ssize_t custom_rom_hide_readlinkat_post(int dirfd, const char* path, char* buf,
 enum ProcFilterType {
     PROC_FILTER_NONE, PROC_FILTER_MAPS, PROC_FILTER_SMAPS, PROC_FILTER_MOUNTS,
     PROC_FILTER_MOUNTINFO, PROC_FILTER_FILESYSTEMS, PROC_FILTER_CMDLINE,
+    PROC_FILTER_BOOTCONFIG,
 };
 
 static ProcFilterType get_proc_filter_type(const char* path) {
     if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return PROC_FILTER_NONE;
     if (strcmp(path, "/proc/cmdline") == 0) return PROC_FILTER_CMDLINE;
+    if (strcmp(path, "/proc/bootconfig") == 0) return PROC_FILTER_BOOTCONFIG;
     if (strcmp(path, "/proc/filesystems") == 0) return PROC_FILTER_FILESYSTEMS;
     if (strncmp(path, "/proc/", 6) != 0) return PROC_FILTER_NONE;
 
@@ -986,7 +1002,32 @@ static bool filter_cmdline(int mem_fd, char* content, size_t len) {
     REPLACE_CMDLINE_LITERAL(content, len, "androidboot.verifiedbootstate=yellow", "androidboot.verifiedbootstate=green ");
     REPLACE_CMDLINE_LITERAL(content, len, "androidboot.flash.locked=0", "androidboot.flash.locked=1");
     REPLACE_CMDLINE_LITERAL(content, len, "androidboot.vbmeta.device_state=unlocked", "androidboot.vbmeta.device_state=locked  ");
+    REPLACE_CMDLINE_LITERAL(content, len, "androidboot.warranty_bit=1", "androidboot.warranty_bit=0");
     return raw_write_all(mem_fd, content, strnlen(content, len));
+}
+
+struct BootconfigRewrite { const char* needle; const char* replacement; };
+static const BootconfigRewrite kBootconfigRewrites[] = {
+    { "androidboot.verifiedbootstate = \"orange\"", "androidboot.verifiedbootstate = \"green\"" },
+    { "androidboot.verifiedbootstate = \"yellow\"", "androidboot.verifiedbootstate = \"green\"" },
+    { "androidboot.vbmeta.device_state = \"unlocked\"", "androidboot.vbmeta.device_state = \"locked\"" },
+    { "androidboot.flash.locked = \"0\"", "androidboot.flash.locked = \"1\"" },
+    { "androidboot.warranty_bit = \"1\"", "androidboot.warranty_bit = \"0\"" },
+    { nullptr, nullptr },
+};
+
+static bool write_spoofed_bootconfig_line(int mem_fd, char* line, size_t line_len, void*) {
+    for (const BootconfigRewrite* r = kBootconfigRewrites; r->needle; ++r) {
+        char* hit = strstr(line, r->needle);
+        if (hit) {
+            size_t prefix_len = static_cast<size_t>(hit - line);
+            size_t needle_len = strlen(r->needle);
+            return raw_write_all(mem_fd, line, prefix_len) &&
+                   raw_write_all(mem_fd, r->replacement, strlen(r->replacement)) &&
+                   raw_write_all(mem_fd, hit + needle_len, line_len - prefix_len - needle_len);
+        }
+    }
+    return raw_write_all(mem_fd, line, line_len);
 }
 
 struct MountDm { const char* mnt; const char* dev; };
@@ -1066,6 +1107,12 @@ int custom_rom_hide_filter_proc(const char* path) {
     if (type == PROC_FILTER_SMAPS) {
         SmapsFilterCtx ctx = {};
         int mem_fd = filter_file_with(path, drop_smaps_line, write_line_raw, &ctx);
+        errno = saved_errno;
+        return mem_fd;
+    }
+
+    if (type == PROC_FILTER_BOOTCONFIG) {
+        int mem_fd = filter_file_with(path, nullptr, write_spoofed_bootconfig_line, nullptr);
         errno = saved_errno;
         return mem_fd;
     }
@@ -1216,7 +1263,11 @@ static const char* const kSpoofedEmptyProps[] = {
     "ro.lineage.releasetype", "ro.lineage.device", "ro.lineagelegal.url",
     "ro.cm.build.version", "ro.modversion",
     "persist.sys.shinkai_debug_enabled", "persist.sys.pairip.activity.block",
-    "init.svc_debug_pid.adb_root", "init.svc.adb_root", "service.adb.root", nullptr
+    "init.svc_debug_pid.adb_root", "init.svc.adb_root", "service.adb.root",
+    "ro.boot.verifiedbooterror", "ro.boot.verifyerrorpart",
+    "vendor.boot.verifiedbooterror", "vendor.boot.verifyerrorpart",
+    "sys.oem_unlock_allowed", "service.adb.tcp.port",
+    "init.svc_debug_pid.adbd", "crashrecovery.rescue_boot_count", nullptr
 };
 
 struct PropOverride { const char* name; const char* value; };
@@ -1240,6 +1291,15 @@ static const PropOverride kSpoofedValueProps[] = {
     {"ro.boot.flash.locked", "1"},
     {"ro.boot.veritymode", "enforcing"},
     {"ro.secureboot.lockstate", "locked"},
+    {"ro.boot.warranty_bit", "0"},
+    {"ro.warranty_bit", "0"},
+    {"ro.vendor.boot.warranty_bit", "0"},
+    {"ro.vendor.warranty_bit", "0"},
+    {"ro.secureboot.devicelock", "1"},
+    {"ro.boot.vbmeta.hash_alg", "sha256"},
+    {"ro.boot.vbmeta.invalidate_on_error", "yes"},
+    {"ro.bootmode", "normal"},
+    {"ro.is_ever_orange", "0"},
     {nullptr, nullptr}
 };
 
