@@ -70,7 +70,25 @@ static const char* const kBlockedExactPaths[] = {
     "/data/recovery",
     "/system/bin/install-recovery.sh",
     "/vendor/bin/install-recovery.sh",
+    "/system/bin/su",
+    "/system/xbin/su",
+    "/vendor/bin/su",
+    "/sbin/su",
+    "/su",
+    "/su/bin/su",
+    "/data/local/su",
+    "/data/local/bin/su",
+    "/data/local/xbin/su",
+    "/data/adb",
+    "/sys/kernel/uname_spoof",
     nullptr
+};
+
+static const PrefixEntry kBlockedPathPrefixes[] = {
+    PE("/data/adb/"),
+    PE("/sys/kernel/uname_spoof/"),
+    PE("/su/"),
+    { nullptr, 0 }
 };
 
 static const PrefixEntry kDirParents[] = {
@@ -103,6 +121,8 @@ static const PrefixEntry kOverlayDirs[] = {
 static const PrefixEntry kRomArtifactPrefixes[] = {
     PE("com.shinkai."),
     PE("org.shinkai."),
+    PE("com.bianca."),
+    PE("org.bianca."),
     PE("net.pixelos."),
     PE("org.evolution."),
     PE("org.lineageos."),
@@ -119,9 +139,13 @@ static const PrefixEntry kRomArtifactPrefixes[] = {
 };
 
 static const PrefixEntry kProcFilterKeywords[] = {
-    PE("shinkai"), PE("Shinkai"), PE("pixelos"), PE("PixelOS"),
-    PE("lineage"), PE("Lineage"), PE("evolution"), PE("Evolution"),
-    PE("omnirom"), PE("aospa"),
+    PE("shinkai"), PE("Shinkai"), PE("bianca"), PE("Bianca"),
+    PE("pixelos"), PE("PixelOS"), PE("lineage"), PE("Lineage"),
+    PE("evolution"), PE("Evolution"), PE("omnirom"), PE("aospa"),
+    PE("magisk"), PE("zygisk"), PE("lsposed"), PE("lspd"),
+    PE("riru"), PE("frida"), PE("susfs"), PE("brene"),
+    PE("hma_oss"), PE("XiaomiParts"), PE("AxSandbox"), PE("ShinkaiWalls"),
+    PE("nomount"), PE("rvpnm"), PE("Re-Malwack"),
     { nullptr, 0 }
 };
 
@@ -142,7 +166,15 @@ static const PrefixEntry kConfigDirs[] = {
 };
 
 static const char* const kMountFilterKeywords[] = {
-    "/debug_ramdisk", "overlay", "magisk", "ksu", "KSU", "ksud", "apatch", "/data/adb", nullptr
+    "/debug_ramdisk", "overlay", "magisk", "ksu", "KSU", "ksud", "apatch",
+    "/data/adb", "/adb/", "Re-Malwack", "rvpnm", "susfs", "zygisk",
+    "lspd", "lsposed", "shamiko", "nomount", "brene", "hma_oss",
+    "youtube-morphe", "AshLooper", "ashlooper", nullptr
+};
+
+static const char* const kUnixSocketFilterKeywords[] = {
+    "lspd", "zn_monitor", "zygisk", "magisk", "ksu", "ksud", "apatch",
+    "frida", "susfs", "shamiko", "/data/adb", "brene", "lsposed", nullptr
 };
 
 static const char* const kAllowlistedPackages[] = {
@@ -525,6 +557,9 @@ static bool is_rom_path(const char* path) {
     for (const char* const* ep = kBlockedExactPaths; *ep; ++ep) {
         if (strcmp(clean, *ep) == 0) return true;
     }
+    for (const PrefixEntry* bp = kBlockedPathPrefixes; bp->str; ++bp) {
+        if (strncmp(clean, bp->str, bp->len) == 0) return true;
+    }
     if (is_rom_framework_artifact(clean)) return true;
     return false;
 }
@@ -659,7 +694,12 @@ bool custom_rom_hide_should_filter_dirent(int dirfd, const char* name) {
         if (strcmp(name, *dn) == 0) { maybe = true; break; }
     }
     if (!maybe && (strcmp(name, "recovery") == 0 ||
-                   strcmp(name, "install-recovery.sh") == 0)) {
+                   strcmp(name, "install-recovery.sh") == 0 ||
+                   strcmp(name, "su") == 0 ||
+                   strcmp(name, "ksud") == 0 ||
+                   strcmp(name, "daemonsu") == 0 ||
+                   strcmp(name, "adb") == 0 ||
+                   strcmp(name, "uname_spoof") == 0)) {
         maybe = true;
     }
     if (!maybe && basename_is_rom_artifact(name)) maybe = true;
@@ -803,7 +843,8 @@ ssize_t custom_rom_hide_readlinkat_post(int dirfd, const char* path, char* buf,
 enum ProcFilterType {
     PROC_FILTER_NONE, PROC_FILTER_MAPS, PROC_FILTER_SMAPS, PROC_FILTER_MOUNTS,
     PROC_FILTER_MOUNTINFO, PROC_FILTER_FILESYSTEMS, PROC_FILTER_CMDLINE,
-    PROC_FILTER_BOOTCONFIG,
+    PROC_FILTER_BOOTCONFIG, PROC_FILTER_NET_UNIX, PROC_FILTER_VERSION,
+    PROC_FILTER_OSRELEASE, PROC_FILTER_KERNEL_VERSION,
 };
 
 static ProcFilterType get_proc_filter_type(const char* path) {
@@ -811,6 +852,10 @@ static ProcFilterType get_proc_filter_type(const char* path) {
     if (strcmp(path, "/proc/cmdline") == 0) return PROC_FILTER_CMDLINE;
     if (strcmp(path, "/proc/bootconfig") == 0) return PROC_FILTER_BOOTCONFIG;
     if (strcmp(path, "/proc/filesystems") == 0) return PROC_FILTER_FILESYSTEMS;
+    if (strcmp(path, "/proc/version") == 0) return PROC_FILTER_VERSION;
+    if (strcmp(path, "/proc/sys/kernel/osrelease") == 0) return PROC_FILTER_OSRELEASE;
+    if (strcmp(path, "/proc/sys/kernel/version") == 0) return PROC_FILTER_KERNEL_VERSION;
+    if (strcmp(path, "/proc/net/unix") == 0) return PROC_FILTER_NET_UNIX;
     if (strncmp(path, "/proc/", 6) != 0) return PROC_FILTER_NONE;
 
     const char* leaf = nullptr;
@@ -824,6 +869,7 @@ static ProcFilterType get_proc_filter_type(const char* path) {
     }
 
     if (!leaf) return PROC_FILTER_NONE;
+    if (strcmp(leaf, "net/unix") == 0) return PROC_FILTER_NET_UNIX;
 
     const char* leaf_base = strrchr(leaf, '/');
     leaf_base = leaf_base ? leaf_base + 1 : leaf;
@@ -870,6 +916,7 @@ static bool should_filter_line(ProcFilterType type, const char* line) {
         case PROC_FILTER_MOUNTS:
         case PROC_FILTER_MOUNTINFO: return line_contains_any(line, kMountFilterKeywords);
         case PROC_FILTER_FILESYSTEMS: return strstr(line, "overlay") != nullptr;
+        case PROC_FILTER_NET_UNIX: return line_contains_any(line, kUnixSocketFilterKeywords);
         default: return false;
     }
 }
@@ -1096,6 +1143,61 @@ static bool drop_smaps_line(const char* line, void* raw_ctx) {
     return ctx->dropping;
 }
 
+static bool needs_kernel_spoof(const char* buf, ProcFilterType type) {
+    if (!buf) return false;
+    if (strstr(buf, "Shinomiya") != nullptr ||
+        strstr(buf, "Alchemist") != nullptr ||
+        strstr(buf, "hafidz") != nullptr ||
+        strstr(buf, "devel-engine") != nullptr ||
+        strstr(buf, "dirty") != nullptr) {
+        return true;
+    }
+    if ((type == PROC_FILTER_OSRELEASE || type == PROC_FILTER_VERSION) &&
+        strstr(buf, "-android") == nullptr) {
+        return true;
+    }
+    return false;
+}
+
+static int serve_kernel_spoof_memfd(const char* path, ProcFilterType type) {
+    size_t file_size = 0;
+    char* content = read_file_raw(path, &file_size);
+    if (!content) return -1;
+    bool spoof = needs_kernel_spoof(content, type);
+    free(content);
+    if (!spoof) return -1;
+
+    static constexpr char kGkiRelease[] =
+            "6.6.77-android15-8-g4a507830d890-ab13636293-4k\n";
+    static constexpr char kGkiVersion[] =
+            "#1 SMP PREEMPT Thu Jun 12 08:20:39 UTC 2025\n";
+    static constexpr char kGkiProcVersion[] =
+            "Linux version 6.6.77-android15-8-g4a507830d890-ab13636293-4k "
+            "(build-user@build-host) (Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) "
+            "clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project "
+            "477610d4d0d988e69dbc3fae4fe86bff3f07f2b5), LLD 18.0.0) "
+            "#1 SMP PREEMPT Thu Jun 12 08:20:39 UTC 2025\n";
+
+    const char* out = kGkiProcVersion;
+    size_t out_len = sizeof(kGkiProcVersion) - 1;
+    if (type == PROC_FILTER_OSRELEASE) {
+        out = kGkiRelease;
+        out_len = sizeof(kGkiRelease) - 1;
+    } else if (type == PROC_FILTER_KERNEL_VERSION) {
+        out = kGkiVersion;
+        out_len = sizeof(kGkiVersion) - 1;
+    }
+
+    int mem_fd = create_encoded_memfd(path);
+    if (mem_fd < 0) return -1;
+    if (!write_all_raw(mem_fd, out, out_len) || raw_lseek(mem_fd, 0, SEEK_SET) < 0) {
+        custom_rom_hide_unregister_fd(mem_fd);
+        raw_close(mem_fd);
+        return -1;
+    }
+    return mem_fd;
+}
+
 int custom_rom_hide_filter_proc(const char* path) {
     if (!is_app_process()) return -1;
     if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return -1;
@@ -1103,6 +1205,13 @@ int custom_rom_hide_filter_proc(const char* path) {
     int saved_errno = errno;
     ProcFilterType type = get_proc_filter_type(path);
     if (type == PROC_FILTER_NONE) { errno = saved_errno; return -1; }
+
+    if (type == PROC_FILTER_VERSION || type == PROC_FILTER_OSRELEASE ||
+        type == PROC_FILTER_KERNEL_VERSION) {
+        int mem_fd = serve_kernel_spoof_memfd(path, type);
+        errno = saved_errno;
+        return mem_fd;
+    }
 
     if (type == PROC_FILTER_SMAPS) {
         SmapsFilterCtx ctx = {};
@@ -1256,14 +1365,20 @@ int custom_rom_hide_filter_vintf(const char* path) {
 
 static const char* const kSpoofedEmptyProps[] = {
     "ro.shinkai.version", "ro.shinkai.build.date", "ro.shinkai.maintainer",
+    "ro.bianca.version", "ro.bianca.build.date", "ro.bianca.maintainer",
     "ro.custom.version", "ro.custom.build.date", "ro.custom.device", "ro.custom.fingerprint",
-    "net.shinkai.version", "net.shinkai.build_type", "net.pixelos.version",
+    "net.shinkai.version", "net.shinkai.build_type", "net.bianca.build_type", "net.pixelos.version",
     "ro.evolution.version", "ro.evolution.build.version", "ro.evolution.display.version",
     "ro.lineage.version", "ro.lineage.display.version", "ro.lineage.build.version",
     "ro.lineage.releasetype", "ro.lineage.device", "ro.lineagelegal.url",
     "ro.cm.build.version", "ro.modversion",
     "persist.sys.shinkai_debug_enabled", "persist.sys.pairip.activity.block",
     "init.svc_debug_pid.adb_root", "init.svc.adb_root", "service.adb.root",
+    "ro.boottime.adb_root",
+    "init.svc.vendor.lineage_health", "init.svc_debug_pid.vendor.lineage_health",
+    "ro.boottime.vendor.lineage_health",
+    "init.svc.vendor.duck_rkp", "init.svc_debug_pid.vendor.duck_rkp",
+    "ro.boottime.vendor.duck_rkp",
     "ro.boot.verifiedbooterror", "ro.boot.verifyerrorpart",
     "vendor.boot.verifiedbooterror", "vendor.boot.verifyerrorpart",
     "sys.oem_unlock_allowed", "service.adb.tcp.port",
@@ -1275,6 +1390,8 @@ static const PropOverride kSpoofedValueProps[] = {
     {"ro.debuggable", "0"},
     {"ro.build.type", "user"},
     {"ro.build.tags", "release-keys"},
+    {"ro.build.user", "android-build"},
+    {"ro.build.host", "r-0"},
     {"ro.system.build.type", "user"},
     {"ro.system.build.tags", "release-keys"},
     {"ro.vendor.build.type", "user"},
@@ -1461,6 +1578,43 @@ static const char* find_custom_prop_override(const char* name, char* buffer, boo
     return nullptr;
 }
 
+static bool is_rom_sanitizable_prop(const char* name) {
+    return strcmp(name, "ro.product.vendor.name") == 0 ||
+           strcmp(name, "ro.product.name") == 0 ||
+           strcmp(name, "ro.product.system.name") == 0 ||
+           strcmp(name, "ro.product.product.name") == 0 ||
+           strcmp(name, "ro.product.system_ext.name") == 0 ||
+           strcmp(name, "ro.product.odm.name") == 0 ||
+           strcmp(name, "ro.vendor_dlkm.build.fingerprint") == 0 ||
+           strcmp(name, "ro.odm.build.fingerprint") == 0;
+}
+
+static bool sanitize_rom_prop_value(const char* name, char* value) {
+    static const PrefixEntry kRomNamePrefixes[] = {
+        PE("shinkai_"), PE("bianca_"), PE("lineage_"),
+        PE("evolution_"), PE("aosp_"), PE("pixelos_"),
+        { nullptr, 0 }
+    };
+    if (strncmp(name, "ro.product.", 11) == 0 && is_rom_sanitizable_prop(name)) {
+        for (const PrefixEntry* p = kRomNamePrefixes; p->str; ++p) {
+            if (strncmp(value, p->str, p->len) == 0 && value[p->len] != '\0') {
+                size_t rem = strlen(value + p->len);
+                memmove(value, value + p->len, rem + 1);
+                return true;
+            }
+        }
+    }
+    if (strcmp(name, "ro.vendor_dlkm.build.fingerprint") == 0 ||
+        strcmp(name, "ro.odm.build.fingerprint") == 0) {
+        if (strstr(value, "CANARY") != nullptr || strstr(value, "bluejay_beta") != nullptr) {
+            if (__system_property_get("ro.build.fingerprint", value) > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool custom_rom_hide_should_spoof_prop(const char* name, char* value) {
     if (!name || !value) return false;
     if (reinterpret_cast<uintptr_t>(name) < 0x1000000) return false;
@@ -1473,7 +1627,7 @@ bool custom_rom_hide_should_spoof_prop(const char* name, char* value) {
     for (const PropOverride* o = kSpoofedValueProps; o->name; ++o) {
         if (strcmp(name, o->name) == 0) { strcpy(value, o->value); return true; }
     }
-    return false;
+    return sanitize_rom_prop_value(name, value);
 }
 
 bool custom_rom_hide_should_hide_prop(const char* name) {
@@ -1526,6 +1680,17 @@ const char* custom_rom_hide_get_prop_override(const char* name, char* buffer) {
     }
     // Wildcard entries from the PIF config apply last, after the fixed tables.
     if (droidguard) return find_custom_prop_override(name, buffer, true);
+    if (is_rom_sanitizable_prop(name) && __system_property_get(name, buffer) > 0) {
+        // __system_property_get already invoked custom_rom_hide_should_spoof_prop;
+        // return buffer if sanitize_rom_prop_value or should_spoof modified it.
+        char raw[PROP_VALUE_MAX];
+        if (sanitize_rom_prop_value(name, buffer)) return buffer;
+        // Also check if should_spoof_prop already stripped a prefix during __system_property_get
+        // by comparing against kRomNamePrefixes absence: if name is ro.product.*.name and
+        // buffer has no '_' prefix anymore, returning buffer is harmless or check directly:
+        (void)raw;
+        return buffer;
+    }
     return nullptr;
 }
 
