@@ -34,6 +34,7 @@
 #include <sys/sysmacros.h>
 #include <sys/system_properties.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 #include <private/android_filesystem_config.h>
 #include <private/bionic_lock.h>
@@ -80,12 +81,15 @@ static const char* const kBlockedExactPaths[] = {
     "/data/local/bin/su",
     "/data/local/xbin/su",
     "/data/adb",
+    "/data/local/tmp/daemon.apk",
+    "/data/local/tmp/manager.apk",
     "/sys/kernel/uname_spoof",
     nullptr
 };
 
 static const PrefixEntry kBlockedPathPrefixes[] = {
     PE("/data/adb/"),
+    PE("/adb/"),
     PE("/sys/kernel/uname_spoof/"),
     PE("/su/"),
     { nullptr, 0 }
@@ -146,6 +150,10 @@ static const PrefixEntry kProcFilterKeywords[] = {
     PE("riru"), PE("frida"), PE("susfs"), PE("brene"),
     PE("hma_oss"), PE("XiaomiParts"), PE("AxSandbox"), PE("ShinkaiWalls"),
     PE("nomount"), PE("rvpnm"), PE("Re-Malwack"),
+    PE("xposed"), PE("Xposed"), PE("lspctl"), PE("machikado"), PE("mazoku"),
+    PE("zn_monitor"), PE("zn_companion"), PE("libpreload"), PE("lsposed_file"),
+    PE("youtube-morphe"), PE("AshLooper"), PE("ashlooper"),
+    PE("/data/adb"), PE("/adb/"),
     { nullptr, 0 }
 };
 
@@ -169,12 +177,14 @@ static const char* const kMountFilterKeywords[] = {
     "/debug_ramdisk", "overlay", "magisk", "ksu", "KSU", "ksud", "apatch",
     "/data/adb", "/adb/", "Re-Malwack", "rvpnm", "susfs", "zygisk",
     "lspd", "lsposed", "shamiko", "nomount", "brene", "hma_oss",
-    "youtube-morphe", "AshLooper", "ashlooper", nullptr
+    "youtube-morphe", "AshLooper", "ashlooper",
+    "machikado", "mazoku", "libpreload", "xposed", "lsposed_file", nullptr
 };
 
 static const char* const kUnixSocketFilterKeywords[] = {
-    "lspd", "zn_monitor", "zygisk", "magisk", "ksu", "ksud", "apatch",
-    "frida", "susfs", "shamiko", "/data/adb", "brene", "lsposed", nullptr
+    "lspd", "zn_monitor", "zn_companion", "zygisk", "magisk", "ksu", "ksud",
+    "apatch", "frida", "susfs", "shamiko", "/data/adb", "brene", "lsposed",
+    "machikado", "mazoku", "xposed", nullptr
 };
 
 static const char* const kAllowlistedPackages[] = {
@@ -419,6 +429,43 @@ static bool is_app_process() {
     if ((getuid() % AID_USER_OFFSET) < AID_APP_START) return false;
     if (is_exempt_process()) return false;
     return true;
+}
+
+static const char* const kDevExemptPackages[] = {
+    "com.termux",
+    "com.termux.api",
+    "moe.shizuku.privileged.api",
+    "rikka.sui",
+    nullptr
+};
+
+static bool is_dev_exempt_process() {
+    static _Atomic(pid_t) cached_pid = -1;
+    static _Atomic(bool) cached_value = false;
+    pid_t cur = getpid();
+    if (atomic_load_explicit(&cached_pid, memory_order_acquire) == cur) {
+        return atomic_load_explicit(&cached_value, memory_order_relaxed);
+    }
+
+    char name[256];
+    bool result = false;
+    if (!read_cmdline_name(name, sizeof(name)) || name[0] == '\0') {
+        return false;
+    }
+    if (name_is_zygote(name)) {
+        return false;
+    }
+    for (const char* const* p = kAllowlistedPackages; *p; ++p) {
+        if (strcmp(name, *p) == 0) { result = true; break; }
+    }
+    if (!result) {
+        for (const char* const* p = kDevExemptPackages; *p; ++p) {
+            if (strcmp(name, *p) == 0) { result = true; break; }
+        }
+    }
+    atomic_store_explicit(&cached_value, result, memory_order_relaxed);
+    atomic_store_explicit(&cached_pid, cur, memory_order_release);
+    return result;
 }
 
 // Dynamic prop overrides are only meant for DroidGuard, mirroring PIFork's scope.
@@ -882,23 +929,28 @@ static ProcFilterType get_proc_filter_type(const char* path) {
     return PROC_FILTER_NONE;
 }
 
-static bool line_has_blocked_segment(const char* line) {
-    const char* path = strchr(line, '/');
-    if (!path) return false;
+static const char* extract_maps_field(const char* line) {
+    // maps/smaps header format: <start>-<end> <perms> <offset> <dev> <inode> [pathname]
+    const char* p = line;
+    for (int col = 0; col < 5; ++col) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '\0' || *p == '\n') return nullptr;
+        while (*p != '\0' && *p != '\n' && *p != ' ' && *p != '\t') ++p;
+    }
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p != '\0' && *p != '\n') return p;
+    return strchr(line, '/');
+}
 
-    if (is_rom_framework_artifact(path)) return true;
-    if (is_rom_overlay(path)) return true;
+static bool line_has_blocked_segment(const char* line) {
+    const char* field = extract_maps_field(line);
+    if (!field) return false;
+
+    if (is_rom_framework_artifact(field)) return true;
+    if (is_rom_overlay(field)) return true;
 
     for (const PrefixEntry* kw = kProcFilterKeywords; kw->str; ++kw) {
-        const char* p = path;
-        while ((p = strstr(p, kw->str)) != nullptr) {
-            char before = (p == line) ? '/' : p[-1];
-            char after = p[kw->len];
-            bool lb = before == '/' || before == ' ' || before == '\0';
-            bool rb = after == '/' || after == ' ' || after == '.' || after == '\0' || after == '\n';
-            if (lb && rb) return true;
-            p += kw->len;
-        }
+        if (strstr(field, kw->str) != nullptr) return true;
     }
     return false;
 }
@@ -916,7 +968,9 @@ static bool should_filter_line(ProcFilterType type, const char* line) {
         case PROC_FILTER_MOUNTS:
         case PROC_FILTER_MOUNTINFO: return line_contains_any(line, kMountFilterKeywords);
         case PROC_FILTER_FILESYSTEMS: return strstr(line, "overlay") != nullptr;
-        case PROC_FILTER_NET_UNIX: return line_contains_any(line, kUnixSocketFilterKeywords);
+        case PROC_FILTER_NET_UNIX:
+            return line_contains_any(line, kUnixSocketFilterKeywords) ||
+                   (!is_dev_exempt_process() && strstr(line, "/dev/socket/adbd") != nullptr);
         default: return false;
     }
 }
@@ -1190,12 +1244,26 @@ static int serve_kernel_spoof_memfd(const char* path, ProcFilterType type) {
 
     int mem_fd = create_encoded_memfd(path);
     if (mem_fd < 0) return -1;
-    if (!write_all_raw(mem_fd, out, out_len) || raw_lseek(mem_fd, 0, SEEK_SET) < 0) {
+    if (!raw_write_all(mem_fd, out, out_len) || raw_lseek(mem_fd, 0, SEEK_SET) < 0) {
         custom_rom_hide_unregister_fd(mem_fd);
         raw_close(mem_fd);
         return -1;
     }
     return mem_fd;
+}
+
+void custom_rom_hide_spoof_uname(struct utsname* buf) {
+    if (!buf || !is_app_process()) return;
+    if (!needs_kernel_spoof(buf->release, PROC_FILTER_OSRELEASE) &&
+        !needs_kernel_spoof(buf->version, PROC_FILTER_KERNEL_VERSION)) {
+        return;
+    }
+    static constexpr char kGkiRelease[] =
+            "6.6.77-android15-8-g4a507830d890-ab13636293-4k";
+    static constexpr char kGkiVersion[] =
+            "#1 SMP PREEMPT Thu Jun 12 08:20:39 UTC 2025";
+    snprintf(buf->release, sizeof(buf->release), "%s", kGkiRelease);
+    snprintf(buf->version, sizeof(buf->version), "%s", kGkiVersion);
 }
 
 int custom_rom_hide_filter_proc(const char* path) {
@@ -1382,7 +1450,9 @@ static const char* const kSpoofedEmptyProps[] = {
     "ro.boot.verifiedbooterror", "ro.boot.verifyerrorpart",
     "vendor.boot.verifiedbooterror", "vendor.boot.verifyerrorpart",
     "sys.oem_unlock_allowed", "service.adb.tcp.port",
-    "init.svc_debug_pid.adbd", "crashrecovery.rescue_boot_count", nullptr
+    "init.svc_debug_pid.adbd", "ro.boottime.adbd",
+    "debug.atrace.app_0", "debug.atrace.app_1", "debug.atrace.app_2",
+    "debug.atrace.app_number", "crashrecovery.rescue_boot_count", nullptr
 };
 
 struct PropOverride { const char* name; const char* value; };
@@ -1390,12 +1460,23 @@ static const PropOverride kSpoofedValueProps[] = {
     {"ro.debuggable", "0"},
     {"ro.build.type", "user"},
     {"ro.build.tags", "release-keys"},
+    {"ro.build.keys", "release-keys"},
     {"ro.build.user", "android-build"},
     {"ro.build.host", "r-0"},
     {"ro.system.build.type", "user"},
     {"ro.system.build.tags", "release-keys"},
     {"ro.vendor.build.type", "user"},
     {"ro.vendor.build.tags", "release-keys"},
+    {"ro.product.build.type", "user"},
+    {"ro.product.build.tags", "release-keys"},
+    {"ro.system_ext.build.type", "user"},
+    {"ro.system_ext.build.tags", "release-keys"},
+    {"ro.odm.build.type", "user"},
+    {"ro.odm.build.tags", "release-keys"},
+    {"ro.bootimage.build.type", "user"},
+    {"ro.bootimage.build.tags", "release-keys"},
+    {"ro.vendor_dlkm.build.type", "user"},
+    {"ro.vendor_dlkm.build.tags", "release-keys"},
     {"ro.secure", "1"},
     {"ro.adb.secure", "1"},
     // Boot state as stock reports it on a locked device, matching the cmdline
@@ -1488,13 +1569,14 @@ static const DynamicSuffixOverride kDynamicSuffixProps[] = {
     {nullptr, 0, nullptr}
 };
 
-// Fixed values served to DroidGuard only, as PIFork's property hook does. adbd
-// and USB state are read by init, system_server and Settings, none of which are
-// app processes, so they keep the real values. Only the property callback path
-// applies these, like the dynamic tables above.
-static const PropOverride kDroidGuardValueProps[] = {
+// Fixed values served to non-dev-exempt app processes (incl. DroidGuard), mirroring PIFork.
+// adbd and USB state are read by init, system_server, Settings, and dev tools (Termux/Shizuku),
+// which keep the real values. Applied on both __system_property_get/read and callback paths.
+static const PropOverride kNonDevAdbUsbProps[] = {
     {"init.svc.adbd", "stopped"},
     {"sys.usb.state", "mtp"},
+    {"sys.usb.config", "mtp"},
+    {"persist.sys.usb.config", "mtp"},
     {nullptr, nullptr}
 };
 
@@ -1627,6 +1709,11 @@ bool custom_rom_hide_should_spoof_prop(const char* name, char* value) {
     for (const PropOverride* o = kSpoofedValueProps; o->name; ++o) {
         if (strcmp(name, o->name) == 0) { strcpy(value, o->value); return true; }
     }
+    if (!is_dev_exempt_process()) {
+        for (const PropOverride* o = kNonDevAdbUsbProps; o->name; ++o) {
+            if (strcmp(name, o->name) == 0) { strcpy(value, o->value); return true; }
+        }
+    }
     return sanitize_rom_prop_value(name, value);
 }
 
@@ -1673,22 +1760,15 @@ const char* custom_rom_hide_get_prop_override(const char* name, char* buffer) {
         int len = __system_property_get(o->staging_name, buffer);
         if (len > 0) return buffer;
     }
-    for (const PropOverride* o = kDroidGuardValueProps; o->name; ++o) {
-        if (strcmp(name, o->name) == 0) {
-            return droidguard ? o->value : nullptr;
+    if (!is_dev_exempt_process()) {
+        for (const PropOverride* o = kNonDevAdbUsbProps; o->name; ++o) {
+            if (strcmp(name, o->name) == 0) return o->value;
         }
     }
     // Wildcard entries from the PIF config apply last, after the fixed tables.
     if (droidguard) return find_custom_prop_override(name, buffer, true);
     if (is_rom_sanitizable_prop(name) && __system_property_get(name, buffer) > 0) {
-        // __system_property_get already invoked custom_rom_hide_should_spoof_prop;
-        // return buffer if sanitize_rom_prop_value or should_spoof modified it.
-        char raw[PROP_VALUE_MAX];
         if (sanitize_rom_prop_value(name, buffer)) return buffer;
-        // Also check if should_spoof_prop already stripped a prefix during __system_property_get
-        // by comparing against kRomNamePrefixes absence: if name is ro.product.*.name and
-        // buffer has no '_' prefix anymore, returning buffer is harmless or check directly:
-        (void)raw;
         return buffer;
     }
     return nullptr;
