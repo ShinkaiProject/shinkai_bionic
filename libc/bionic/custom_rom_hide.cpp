@@ -153,6 +153,7 @@ static const PrefixEntry kProcFilterKeywords[] = {
     PE("xposed"), PE("Xposed"), PE("lspctl"), PE("machikado"), PE("mazoku"),
     PE("zn_monitor"), PE("zn_companion"), PE("libpreload"), PE("lsposed_file"),
     PE("youtube-morphe"), PE("AshLooper"), PE("ashlooper"),
+    PE("sukisu"), PE("SukiSU"), PE("zygisksu"), PE("corepatch"), PE("CorePatch"),
     PE("/data/adb"), PE("/adb/"),
     { nullptr, 0 }
 };
@@ -177,14 +178,14 @@ static const char* const kMountFilterKeywords[] = {
     "/debug_ramdisk", "overlay", "magisk", "ksu", "KSU", "ksud", "apatch",
     "/data/adb", "/adb/", "Re-Malwack", "rvpnm", "susfs", "zygisk",
     "lspd", "lsposed", "shamiko", "nomount", "brene", "hma_oss",
-    "youtube-morphe", "AshLooper", "ashlooper",
+    "youtube-morphe", "AshLooper", "ashlooper", "sukisu", "SukiSU", "zygisksu", "corepatch",
     "machikado", "mazoku", "libpreload", "xposed", "lsposed_file", nullptr
 };
 
 static const char* const kUnixSocketFilterKeywords[] = {
     "lspd", "zn_monitor", "zn_companion", "zygisk", "magisk", "ksu", "ksud",
     "apatch", "frida", "susfs", "shamiko", "/data/adb", "brene", "lsposed",
-    "machikado", "mazoku", "xposed", nullptr
+    "machikado", "mazoku", "xposed", "sukisu", "SukiSU", "zygisksu", "corepatch", nullptr
 };
 
 static const char* const kAllowlistedPackages[] = {
