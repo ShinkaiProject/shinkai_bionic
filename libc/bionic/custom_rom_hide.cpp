@@ -392,6 +392,23 @@ static bool name_is_zygote(const char* name) {
     return false;
 }
 
+static bool is_termux_process(const char* cmdline_name) {
+    if (strcmp(cmdline_name, "com.termux") == 0 ||
+        strcmp(cmdline_name, "com.termux.api") == 0) {
+        return true;
+    }
+    char exe[256];
+    ssize_t n = raw_readlinkat("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        if (strncmp(exe, "/data/data/com.termux/", 22) == 0 ||
+            strstr(exe, "/com.termux/files/") != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool compute_exempt(bool* is_zygote) {
     *is_zygote = false;
 
@@ -406,6 +423,7 @@ static bool compute_exempt(bool* is_zygote) {
     for (const char* const* p = kAllowlistedPackages; *p; ++p) {
         if (strcmp(name, *p) == 0) return true;
     }
+    if (is_termux_process(name)) return true;
     return false;
 }
 
