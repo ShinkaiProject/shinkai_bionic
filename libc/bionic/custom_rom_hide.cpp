@@ -71,15 +71,6 @@ static const char* const kBlockedExactPaths[] = {
     "/data/recovery",
     "/system/bin/install-recovery.sh",
     "/vendor/bin/install-recovery.sh",
-    "/system/bin/su",
-    "/system/xbin/su",
-    "/vendor/bin/su",
-    "/sbin/su",
-    "/su",
-    "/su/bin/su",
-    "/data/local/su",
-    "/data/local/bin/su",
-    "/data/local/xbin/su",
     "/data/adb",
     "/data/local/tmp/daemon.apk",
     "/data/local/tmp/manager.apk",
@@ -91,7 +82,6 @@ static const PrefixEntry kBlockedPathPrefixes[] = {
     PE("/data/adb/"),
     PE("/adb/"),
     PE("/sys/kernel/uname_spoof/"),
-    PE("/su/"),
     { nullptr, 0 }
 };
 
