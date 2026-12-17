@@ -1577,6 +1577,11 @@ static const DynamicSuffixOverride kDynamicSuffixProps[] = {
     // system_ext, bootimage, ...), taken from the fingerprint instead of a fixed value.
     DYNAMIC_SUFFIX(".build.type",      "persist.sys.pif.build.type"),
     DYNAMIC_SUFFIX(".build.tags",      "persist.sys.pif.build.tags"),
+    // The rest of the identity every partition carries (system, vendor, odm, bootimage, ...),
+    // which would otherwise contradict the spoofed Build.FINGERPRINT.
+    DYNAMIC_SUFFIX(".build.fingerprint",   "persist.sys.pif.build.fingerprint"),
+    DYNAMIC_SUFFIX(".version.incremental", "persist.sys.pif.build.incremental"),
+    DYNAMIC_SUFFIX(".version.release",     "persist.sys.pif.build.release"),
     {nullptr, 0, nullptr}
 };
 
