@@ -24,6 +24,7 @@
 
 struct statfs;
 struct statx;
+struct utsname;
 
 __BEGIN_DECLS
 
@@ -33,10 +34,12 @@ bool custom_rom_hide_should_block(const char* path);
 bool custom_rom_hide_should_block_at(int dirfd, const char* path);
 bool custom_rom_hide_should_filter_dirent(int dirfd, const char* name);
 bool custom_rom_hide_is_symlink(const char* path);
+bool custom_rom_hide_is_empty_path(const char* path);
 
 void custom_rom_hide_spoof_stat(const char* path, struct stat* sb);
 void custom_rom_hide_spoof_statx(const char* path, struct statx* sx);
 void custom_rom_hide_spoof_statfs(const char* path, struct statfs* sf);
+void custom_rom_hide_spoof_uname(struct utsname* buf);
 void custom_rom_hide_spoof_fd_stat(int fd, struct stat* sb);
 void custom_rom_hide_spoof_fd_statx(int fd, unsigned mask, struct statx* sx);
 void custom_rom_hide_spoof_fd_statfs(int fd, struct statfs* sf);
