@@ -34,7 +34,6 @@
 #include <sys/sysmacros.h>
 #include <sys/system_properties.h>
 #include <sys/uio.h>
-#include <sys/utsname.h>
 #include <unistd.h>
 #include <private/android_filesystem_config.h>
 #include <private/bionic_lock.h>
@@ -899,8 +898,7 @@ ssize_t custom_rom_hide_readlinkat_post(int dirfd, const char* path, char* buf,
 enum ProcFilterType {
     PROC_FILTER_NONE, PROC_FILTER_MAPS, PROC_FILTER_SMAPS, PROC_FILTER_MOUNTS,
     PROC_FILTER_MOUNTINFO, PROC_FILTER_FILESYSTEMS, PROC_FILTER_CMDLINE,
-    PROC_FILTER_BOOTCONFIG, PROC_FILTER_NET_UNIX, PROC_FILTER_VERSION,
-    PROC_FILTER_OSRELEASE, PROC_FILTER_KERNEL_VERSION,
+    PROC_FILTER_BOOTCONFIG, PROC_FILTER_NET_UNIX,
 };
 
 static ProcFilterType get_proc_filter_type(const char* path) {
@@ -908,9 +906,6 @@ static ProcFilterType get_proc_filter_type(const char* path) {
     if (strcmp(path, "/proc/cmdline") == 0) return PROC_FILTER_CMDLINE;
     if (strcmp(path, "/proc/bootconfig") == 0) return PROC_FILTER_BOOTCONFIG;
     if (strcmp(path, "/proc/filesystems") == 0) return PROC_FILTER_FILESYSTEMS;
-    if (strcmp(path, "/proc/version") == 0) return PROC_FILTER_VERSION;
-    if (strcmp(path, "/proc/sys/kernel/osrelease") == 0) return PROC_FILTER_OSRELEASE;
-    if (strcmp(path, "/proc/sys/kernel/version") == 0) return PROC_FILTER_KERNEL_VERSION;
     if (strcmp(path, "/proc/net/unix") == 0) return PROC_FILTER_NET_UNIX;
     if (strncmp(path, "/proc/", 6) != 0) return PROC_FILTER_NONE;
 
@@ -1206,75 +1201,6 @@ static bool drop_smaps_line(const char* line, void* raw_ctx) {
     return ctx->dropping;
 }
 
-static bool needs_kernel_spoof(const char* buf, ProcFilterType type) {
-    if (!buf) return false;
-    if (strstr(buf, "Shinomiya") != nullptr ||
-        strstr(buf, "Alchemist") != nullptr ||
-        strstr(buf, "hafidz") != nullptr ||
-        strstr(buf, "devel-engine") != nullptr ||
-        strstr(buf, "dirty") != nullptr) {
-        return true;
-    }
-    if ((type == PROC_FILTER_OSRELEASE || type == PROC_FILTER_VERSION) &&
-        strstr(buf, "-android") == nullptr) {
-        return true;
-    }
-    return false;
-}
-
-static int serve_kernel_spoof_memfd(const char* path, ProcFilterType type) {
-    size_t file_size = 0;
-    char* content = read_file_raw(path, &file_size);
-    if (!content) return -1;
-    bool spoof = needs_kernel_spoof(content, type);
-    free(content);
-    if (!spoof) return -1;
-
-    static constexpr char kGkiRelease[] =
-            "6.6.77-android15-8-g4a507830d890-ab13636293-4k\n";
-    static constexpr char kGkiVersion[] =
-            "#1 SMP PREEMPT Thu Jun 12 08:20:39 UTC 2025\n";
-    static constexpr char kGkiProcVersion[] =
-            "Linux version 6.6.77-android15-8-g4a507830d890-ab13636293-4k "
-            "(build-user@build-host) (Android (11368308, +pgo, +bolt, +lto, +mlgo, based on r510928) "
-            "clang version 18.0.0 (https://android.googlesource.com/toolchain/llvm-project "
-            "477610d4d0d988e69dbc3fae4fe86bff3f07f2b5), LLD 18.0.0) "
-            "#1 SMP PREEMPT Thu Jun 12 08:20:39 UTC 2025\n";
-
-    const char* out = kGkiProcVersion;
-    size_t out_len = sizeof(kGkiProcVersion) - 1;
-    if (type == PROC_FILTER_OSRELEASE) {
-        out = kGkiRelease;
-        out_len = sizeof(kGkiRelease) - 1;
-    } else if (type == PROC_FILTER_KERNEL_VERSION) {
-        out = kGkiVersion;
-        out_len = sizeof(kGkiVersion) - 1;
-    }
-
-    int mem_fd = create_encoded_memfd(path);
-    if (mem_fd < 0) return -1;
-    if (!raw_write_all(mem_fd, out, out_len) || raw_lseek(mem_fd, 0, SEEK_SET) < 0) {
-        custom_rom_hide_unregister_fd(mem_fd);
-        raw_close(mem_fd);
-        return -1;
-    }
-    return mem_fd;
-}
-
-void custom_rom_hide_spoof_uname(struct utsname* buf) {
-    if (!buf || !is_app_process()) return;
-    if (!needs_kernel_spoof(buf->release, PROC_FILTER_OSRELEASE) &&
-        !needs_kernel_spoof(buf->version, PROC_FILTER_KERNEL_VERSION)) {
-        return;
-    }
-    static constexpr char kGkiRelease[] =
-            "6.6.77-android15-8-g4a507830d890-ab13636293-4k";
-    static constexpr char kGkiVersion[] =
-            "#1 SMP PREEMPT Thu Jun 12 08:20:39 UTC 2025";
-    snprintf(buf->release, sizeof(buf->release), "%s", kGkiRelease);
-    snprintf(buf->version, sizeof(buf->version), "%s", kGkiVersion);
-}
-
 int custom_rom_hide_filter_proc(const char* path) {
     if (!is_app_process()) return -1;
     if (!path || reinterpret_cast<uintptr_t>(path) < 0x1000000) return -1;
@@ -1282,13 +1208,6 @@ int custom_rom_hide_filter_proc(const char* path) {
     int saved_errno = errno;
     ProcFilterType type = get_proc_filter_type(path);
     if (type == PROC_FILTER_NONE) { errno = saved_errno; return -1; }
-
-    if (type == PROC_FILTER_VERSION || type == PROC_FILTER_OSRELEASE ||
-        type == PROC_FILTER_KERNEL_VERSION) {
-        int mem_fd = serve_kernel_spoof_memfd(path, type);
-        errno = saved_errno;
-        return mem_fd;
-    }
 
     if (type == PROC_FILTER_SMAPS) {
         SmapsFilterCtx ctx = {};

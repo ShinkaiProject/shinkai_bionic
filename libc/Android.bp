@@ -1146,7 +1146,6 @@ cc_library_static {
         "bionic/time.cpp",
         "bionic/tmpfile.cpp",
         "bionic/umount.cpp",
-        "bionic/uname.cpp",
         "bionic/unlink.cpp",
         "bionic/usleep.cpp",
         "bionic/utime.cpp",
